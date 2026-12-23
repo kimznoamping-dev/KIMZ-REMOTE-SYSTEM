@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KIMZ REMOTE</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080808;color:#eee;font:15px Arial}header{text-align:center;padding:24px;background:#111;border-bottom:1px solid #e22}h1{color:#f33;letter-spacing:3px;margin:0 0 6px}.wrap{max-width:520px;margin:24px auto;padding:0 16px}.card{background:#151515;border:1px solid #333;border-radius:14px;padding:18px;margin:14px 0}h2{font-size:17px;color:#f44;margin:0 0 12px}button{border:0;border-radius:8px;padding:13px 16px;background:#e22;color:white;font-weight:bold;width:100%;margin:5px 0;cursor:pointer}button.alt{background:#333}button:disabled{opacity:.45}#code{font-size:34px;letter-spacing:8px;color:#f44;text-align:center;padding:20px;background:#080808;border:1px dashed #e33;border-radius:10px}#status{color:#ff7777;min-height:22px}video{width:100%;background:#000;border-radius:8px;margin-top:10px}small{color:#999;line-height:1.5}
+</style></head><body>
+<header><h1>KIMZ REMOTE</h1><small>PEMINTA KONEKSI • SCREEN VIEWER</small></header>
+<main class="wrap">
+<section class="card"><h2>1. Hubungkan ke perangkat</h2><input id="codeInput" inputmode="numeric" maxlength="6" placeholder="Masukkan kode 6 digit" style="width:100%;padding:14px;background:#090909;color:white;border:1px solid #555;border-radius:8px">
+<button id="joinBtn">MINTA KONEKSI</button><small>Masukkan kode yang ditampilkan pada KIMZ CONNECT. Pemilik perangkat harus menyetujui permintaan.</small></section>
+<section class="card"><h2>2. Status</h2><div id="status">Belum terhubung.</div><video id="remoteVideo" autoplay playsinline controls></video><button class="alt" id="leaveBtn">PUTUSKAN KONEKSI</button></section>
+</main>
+<script>
+const statusEl=document.getElementById('status'), video=document.getElementById('remoteVideo');
+let ws, pc, approved=false;
+const wsUrl=()=> (location.protocol==='https:'?'wss://':'ws://')+location.host;
+function status(t){statusEl.textContent=t}
+function connectSocket(){
+ if(ws && ws.readyState===WebSocket.OPEN)return Promise.resolve();
+ return new Promise((resolve,reject)=>{
+  ws=new WebSocket(wsUrl());
+  ws.onopen=resolve; ws.onerror=reject;
+  ws.onmessage=async e=>{const m=JSON.parse(e.data);
+   if(m.type==='waiting')status(m.message);
+   if(m.type==='approved'){approved=true;status('Disetujui. Menyiapkan tampilan layar...'); await startPeer();}
+   if(m.type==='rejected')status('Permintaan ditolak pemilik perangkat.');
+   if(m.type==='ended')cleanup(m.reason);
+   if(m.type==='signal')await onSignal(m.data);
+   if(m.type==='error')status(m.message);
+  };
+ });
+}
+function send(o){if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(o))}
+async function startPeer(){
+ pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+ pc.ontrack=e=>{video.srcObject=e.streams[0];status('Terhubung. Sedang melihat layar yang dibagikan.')};
+ pc.onicecandidate=e=>{if(e.candidate)send({type:'signal',data:{candidate:e.candidate}})};
+ pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed')status('Koneksi gagal. Coba lagi.')};
+ const offer=await pc.createOffer(); await pc.setLocalDescription(offer);
+ send({type:'signal',data:{description:pc.localDescription}});
+}
+async function onSignal(data){
+ if(!pc)return;
+ if(data.description){await pc.setRemoteDescription(data.description);if(data.description.type==='offer'){const a=await pc.createAnswer();await pc.setLocalDescription(a);send({type:'signal',data:{description:pc.localDescription}})}}
+ if(data.candidate){try{await pc.addIceCandidate(data.candidate)}catch{}}
+}
+document.getElementById('joinBtn').onclick=async()=>{
+ const code=document.getElementById('codeInput').value.trim();
+ if(!/^\d{6}$/.test(code))return status('Masukkan kode 6 digit.');
+ try{await connectSocket();send({type:'join',code});}catch{status('Tidak dapat terhubung ke server.');}
+};
+function cleanup(message='Koneksi diputus.'){approved=false;if(pc){pc.close();pc=null}video.srcObject=null;status(message)}
+document.getElementById('leaveBtn').onclick=()=>{send({type:'leave'});cleanup()};
+window.addEventListener('beforeunload',()=>{send({type:'leave'});if(pc)pc.close();if(ws)ws.close()});
+</script></body></html>
